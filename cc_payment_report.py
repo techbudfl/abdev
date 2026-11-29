@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """
-Credit Card Payment Report for Actual Budget - v3.3
+Credit Card Payment Report for Actual Budget - v4.0
 
 This tool generates a report showing:
-1. Credit card accounts that have received payments
+1. Monitored tags (#hashtags) found in transaction notes
 2. Monitored payees that have received payments
+3. Credit card accounts that have received payments
 
+NEW in v4.0: Monitor #hashtags in transaction notes (MONITORED_TAGS in config).
+             Only actual transactions are searched, not scheduled ones.
+             The tag section is now displayed first, followed by monitored
+             payees, then credit cards.
 NEW in v3.3: Credit card accounts on autopay that are missing a payment are now
-             listed in their own "MISSING BUT ON AUTOPAY" section, instead of
+             listed in their own "AUTOPAY — OUTSIDE WINDOW" section, instead of
              being shown inline with an "(autopay)" suffix.
 NEW in v3.2: Accounts tagged '#autopay' in their notes are detected via the
              account notes field.
@@ -19,9 +24,10 @@ Requirements:
 """
 
 from datetime import datetime, timedelta
-from typing import List, Dict, Optional
+from typing import List, Dict, Optional, Tuple
 from dataclasses import dataclass
 import json
+import re
 
 from actual import Actual
 from actual.queries import get_accounts
@@ -51,6 +57,15 @@ class PayeeReport:
     payee_name: str
     has_payment: bool
     payment_info: Optional[PaymentInfo] = None
+
+
+@dataclass
+class TagReport:
+    """NEW v4.0: Report data for a monitored #hashtag"""
+    tag: str
+    has_payment: bool
+    payment_info: Optional[PaymentInfo] = None
+    account_name: Optional[str] = None  # account the tagged transaction is in
 
 
 def is_credit_card_account(account) -> bool:
@@ -373,6 +388,74 @@ def find_scheduled_payee_payment_in_range(
     return None
 
 
+def normalize_tag(tag: str) -> str:
+    """NEW v4.0: Ensure a configured tag starts with '#' (so 'bmw' and '#bmw' both work)"""
+    tag = tag.strip()
+    if not tag.startswith('#'):
+        tag = '#' + tag
+    return tag
+
+
+def notes_contain_tag(notes, tag: str) -> bool:
+    """
+    NEW v4.0: Check whether a notes string contains the given #tag.
+
+    Case-insensitive, whole-tag match: '#bmw' matches 'paid #BMW today' but not
+    '#bmwloan'.
+    """
+    if not notes or not isinstance(notes, str):
+        return False
+    pattern = r'(?<!\w)' + re.escape(tag) + r'(?!\w)'
+    return re.search(pattern, notes, re.IGNORECASE) is not None
+
+
+def find_tagged_payment_in_range(
+    tag: str,
+    session,
+    start_date_int: int,
+    end_date_int: int,
+    account_lookup: Dict[str, str]
+) -> Optional[Tuple[PaymentInfo, str]]:
+    """
+    NEW v4.0: Find a transaction (completed or future-dated) whose notes contain
+    the tag, within the date range. Only the Transactions table is searched;
+    scheduled transactions (Rules table) are intentionally ignored.
+
+    - $0 transactions are ignored (treated as reminders).
+    - If both sides of a transfer carry the tag, the outgoing (negative) side is
+      preferred. Otherwise the most recent match is returned.
+
+    Returns (PaymentInfo, account_name) or None.
+    """
+    from sqlalchemy import and_
+    from actual.database import Transactions
+
+    transactions = session.query(Transactions).filter(
+        and_(
+            Transactions.date >= start_date_int,
+            Transactions.date <= end_date_int,
+            Transactions.tombstone == 0,
+            Transactions.notes.isnot(None),
+            Transactions.amount != 0
+        )
+    ).order_by(Transactions.date.desc()).all()
+
+    matches = [t for t in transactions if notes_contain_tag(t.notes, tag)]
+    if not matches:
+        return None
+
+    outgoing = [t for t in matches if t.amount is not None and t.amount < 0]
+    trans = (outgoing or matches)[0]
+
+    info = PaymentInfo(
+        date=trans.date,
+        amount=abs(trans.amount / 100.0),
+        notes=trans.notes,
+        is_scheduled=False
+    )
+    return info, account_lookup.get(trans.acct, "Unknown account")
+
+
 def generate_report(
     base_url: str,
     password: str,
@@ -380,14 +463,18 @@ def generate_report(
     monitored_payees: Optional[List[str]] = None,
     encryption_password: Optional[str] = None,
     data_dir: Optional[str] = None,
-    cert: Optional[str] = None
+    cert: Optional[str] = None,
+    monitored_tags: Optional[List[str]] = None
 ) -> Dict[str, List]:
     """
     Generate the payment report.
     
     v3.0: Returns both credit card payments AND monitored payee payments
+    v4.0: Also returns monitored #tag results
     
     Returns a dict with these keys:
+    - 'tag_missing': list of tags with no matching transaction (NEW v4.0)
+    - 'tag_passed': list of tags with a matching transaction (NEW v4.0)
     - 'cc_missing': list of credit cards without payments (not on autopay)
     - 'cc_autopay_missing': list of credit cards without payments but on autopay (NEW v3.3)
     - 'cc_passed': list of credit cards with payments
@@ -415,8 +502,41 @@ def generate_report(
         data_dir=data_dir,
         cert=cert
     ) as actual:
-        # === CREDIT CARD LOGIC (v1.x/v2.x) ===
         accounts = get_accounts(actual.session)
+        account_lookup = {acc.id: acc.name for acc in accounts}
+        
+        # === NEW v4.0: MONITORED TAG LOGIC ===
+        tag_missing = []
+        tag_found = []
+        
+        if monitored_tags:
+            print(f"🏷️  Checking {len(monitored_tags)} monitored tag(s)")
+            
+            for raw_tag in monitored_tags:
+                tag = normalize_tag(raw_tag)
+                
+                # Transactions table only -- scheduled transactions are intentionally
+                # not considered for hashtags.
+                match = find_tagged_payment_in_range(
+                    tag,
+                    actual.session,
+                    start_date_int,
+                    end_date_int,
+                    account_lookup
+                )
+                
+                if match:
+                    info, account_name = match
+                    tag_found.append(TagReport(
+                        tag=tag,
+                        has_payment=True,
+                        payment_info=info,
+                        account_name=account_name
+                    ))
+                else:
+                    tag_missing.append(TagReport(tag=tag, has_payment=False))
+        
+        # === CREDIT CARD LOGIC (v1.x/v2.x) ===
         credit_cards = [acc for acc in accounts if is_credit_card_account(acc)]
         
         print(f"💳 Found {len(credit_cards)} credit card accounts")
@@ -497,6 +617,8 @@ def generate_report(
         print()  # Blank line before report
         
         return {
+            'tag_missing': tag_missing,  # NEW v4.0
+            'tag_passed': tag_found,     # NEW v4.0
             'cc_missing': cc_missing_payments,
             'cc_autopay_missing': cc_autopay_missing_payments,  # NEW v3.3
             'cc_passed': cc_has_payments,
@@ -505,15 +627,62 @@ def generate_report(
         }
 
 
+def _format_found_line(label: str, info: PaymentInfo, account_name: Optional[str] = None) -> str:
+    """Format one 'found' line: label | date | $amount (scheduled) [| account] [| notes]"""
+    date_str = int_to_date(info.date).strftime('%Y-%m-%d')
+    scheduled_marker = " (scheduled)" if info.is_scheduled else ""
+    account_str = f" | {account_name}" if account_name else ""
+    notes_str = f" | {info.notes}" if info.notes else ""
+    return f"  • {label} | {date_str} | ${info.amount:,.2f}{scheduled_marker}{account_str}{notes_str}"
+
+
 def print_report(results: Dict[str, List]):
-    """Print the report to console"""
+    """
+    Print the report to console.
+
+    v4.0 section order: monitored tags, monitored payees, credit cards.
+    """
     print("=" * 80)
     print("PAYMENT REPORT")
     print("=" * 80)
-    print()
     
-    # === CREDIT CARD SECTION ===
-    print("💳 CREDIT CARD PAYMENTS")
+    tag_missing = results.get('tag_missing', [])
+    tag_passed = results.get('tag_passed', [])
+    
+    # === NEW v4.0: HASHTAG SECTION (first) ===
+    # Informational only: lists configured hashtags found in the window.
+    # Tags with no match are not reported as missing.
+    if tag_missing or tag_passed:
+        print("\n🏷️  HASHTAGS FOUND")
+        print("-" * 80)
+        
+        if tag_passed:
+            for report in tag_passed:
+                print(_format_found_line(report.tag, report.payment_info, report.account_name))
+        else:
+            print("  None in window")
+        
+        print()
+    
+    # === MONITORED PAYEE SECTION (second) ===
+    if results['payee_missing'] or results['payee_passed']:
+        print("\n👤 MONITORED PAYEE PAYMENTS")
+        print("-" * 80)
+        
+        if results['payee_missing']:
+            print("\n⚠️  MISSING PAYMENTS")
+            for report in results['payee_missing']:
+                print(f"  • {report.payee_name}")
+        
+        if results['payee_passed']:
+            print("\n✅ PAYMENTS FOUND")
+            for report in results['payee_passed']:
+                print(_format_found_line(report.payee_name, report.payment_info))
+        
+        print()
+    
+    # === CREDIT CARD SECTION (third) ===
+    print("\n💳 CREDIT CARD PAYMENTS")
     print("-" * 80)
     
     if results['cc_missing']:
@@ -530,35 +699,10 @@ def print_report(results: Dict[str, List]):
     if results['cc_passed']:
         print("\n✅ PAYMENTS FOUND")
         for report in results['cc_passed']:
-            info = report.payment_info
-            date_obj = int_to_date(info.date)
-            date_str = date_obj.strftime('%Y-%m-%d')
-            scheduled_marker = " (scheduled)" if info.is_scheduled else ""
-            notes_str = f" | {info.notes}" if info.notes else ""
-            print(f"  • {report.account_name} | {date_str} | ${info.amount:,.2f}{scheduled_marker}{notes_str}")
+            print(_format_found_line(report.account_name, report.payment_info))
     
     if not results['cc_missing'] and not results['cc_autopay_missing'] and not results['cc_passed']:
         print("  No credit card accounts to report")
-    
-    # === NEW v3.0: MONITORED PAYEE SECTION ===
-    if results['payee_missing'] or results['payee_passed']:
-        print("\n\n👤 MONITORED PAYEE PAYMENTS")
-        print("-" * 80)
-        
-        if results['payee_missing']:
-            print("\n⚠️  MISSING PAYMENTS")
-            for report in results['payee_missing']:
-                print(f"  • {report.payee_name}")
-        
-        if results['payee_passed']:
-            print("\n✅ PAYMENTS FOUND")
-            for report in results['payee_passed']:
-                info = report.payment_info
-                date_obj = int_to_date(info.date)
-                date_str = date_obj.strftime('%Y-%m-%d')
-                scheduled_marker = " (scheduled)" if info.is_scheduled else ""
-                notes_str = f" | {info.notes}" if info.notes else ""
-                print(f"  • {report.payee_name} | {date_str} | ${info.amount:,.2f}{scheduled_marker}{notes_str}")
     
     print("\n" + "=" * 80)
 
@@ -575,9 +719,10 @@ def main():
         'password': 'your_password',           # Server password
         'file': 'My Budget',                   # Budget file name or ID
         'monitored_payees': ['Target', 'BMW Financing'],  # NEW v3.0
+        'monitored_tags': ['#example'],        # NEW v4.0
         'encryption_password': None,           # Optional: encryption password
         'data_dir': None,                      # Optional: data directory
-        'cert': None,                          # Optional: cert file path
+        'cert': True,                          # True/False/path -- not None
     }
     
     try:

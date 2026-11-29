@@ -1,5 +1,37 @@
 # Changelog
 
+## [v4.0] - 2026-11-29
+
+### Added
+- **Hashtag report** - New "HASHTAGS FOUND" section listing transactions whose notes
+  contain a configured `#hashtag` within the ±2-week window.
+- `MONITORED_TAGS` config list in `config.py` / `config_template.py`.
+- `TagReport` dataclass (tag, matched transaction, and the account it is in).
+- `normalize_tag()` - Accepts tags with or without the leading `#`.
+- `notes_contain_tag()` - Case-insensitive, whole-tag match (`#bmw` does not match `#bmwloan`).
+- `find_tagged_payment_in_range()` - Searches the Transactions table for tagged transactions.
+
+### Changed
+- **Report section order** is now: HASHTAGS FOUND, MONITORED PAYEE PAYMENTS, then
+  CREDIT CARD PAYMENTS (credit cards were previously first).
+- `generate_report()` - New `monitored_tags` parameter; returns additional `tag_missing`
+  and `tag_passed` keys.
+- `run_report.py` - Passes `MONITORED_TAGS` from config. Optional settings are now read with
+  `globals().get(...)`, so `MONITORED_PAYEES` and `MONITORED_TAGS` can each be omitted.
+- `print_report()` - "Found" lines in all sections are formatted by a shared helper
+  (`_format_found_line`); the output format of existing sections is unchanged.
+- `main()` example config in `cc_payment_report.py` now uses `cert=True` instead of `None`.
+
+### Technical Details
+- The hashtag section is informational: configured tags with no match are not reported as
+  missing. If no tags match, the section prints "None in window".
+- Only actual transactions (Transactions table) are searched, including future-dated ones.
+  Scheduled transactions (Rules table) are intentionally ignored for hashtags.
+- Deleted (tombstoned) and $0 transactions are ignored.
+- One transaction is shown per tag. If both sides of a transfer carry the tag, the outgoing
+  side is shown; otherwise the most recent match.
+- In `config.py`, each tag must be quoted. An unquoted `#tag` is a Python comment.
+
 ## [v3.3] - 2026-05-30
 
 ### Changed

@@ -31,9 +31,20 @@ MONITORED_PAYEES = [
     "Auto Financing"
 ]
 
-# Autopay accounts (v3.2):
+# NEW in v4.0: List of #hashtags to look for in TRANSACTION notes
+# The report lists transactions whose notes contain each tag within the +/- 2 week
+# window. Only actual transactions are searched; scheduled transactions are ignored.
+# - Each tag MUST be in quotes. An unquoted #tag is a Python comment and is ignored.
+# - The leading # is optional ("bmw" and "#bmw" are equivalent).
+# - Matching is case-insensitive and whole-tag ("#bmw" does not match "#bmwloan").
+# This section is displayed first in the report.
+MONITORED_TAGS = [
+    "#hashtag1",
+    "#hashtag2"
+]
+
+# Autopay accounts (v3.2/v3.3):
 # There is no setting here for autopay. To mark a credit card account as being on
 # autopay, add the tag "#autopay" to that account's Notes field inside Actual Budget.
-# Accounts tagged this way will be annotated with "(autopay)" in the report when they
-# would otherwise be flagged as missing a payment (useful when autopay is scheduled
-# more than two weeks out).
+# Accounts tagged this way are listed in the "AUTOPAY — OUTSIDE WINDOW" section of
+# the report (instead of MISSING PAYMENTS) when no payment is found in the window.

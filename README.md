@@ -2,11 +2,15 @@
 
 A Python tool for [Actual Budget](https://actualbudget.org/) that checks whether your
 credit card accounts (and selected payees) have received payments within a 4-week window
-(±2 weeks from today), and reports any that appear to be missing. Designed to run on a
-schedule and email the results.
+(±2 weeks from today), reports any that appear to be missing, and lists transactions
+carrying hashtags you care about. Designed to run on a schedule and email the results.
 
 ## Features
 
+- **Hashtag report** — Lists transactions whose notes contain a configured `#hashtag`
+  (e.g. `#check`, `#notyetpaid`) within the window. Shown first in the report under
+  "HASHTAGS FOUND". Informational only: tags with no match are not flagged as missing.
+  Only actual transactions are searched; scheduled transactions are ignored.
 - **Credit card payment detection** — Finds payments to accounts named with a `💳` prefix
   by detecting transfers (via the Payees `transfer_acct` field).
 - **Scheduled transaction support** — Detects future payments entered as Actual *scheduled
@@ -26,6 +30,7 @@ schedule and email the results.
 
 See `CHANGELOG.md` for full details. Highlights:
 
+- **v4.0** — Hashtag report (`MONITORED_TAGS`); report order is now hashtags, payees, credit cards.
 - **v3.3** — Dedicated "AUTOPAY — OUTSIDE WINDOW" section for missing autopay accounts.
 - **v3.2** — Autopay account detection (`#autopay` tag in notes); `CERT` config fix.
 - **v3.0** — Monitored payee support.
@@ -68,7 +73,18 @@ MONITORED_PAYEES = [
     "Target",
     "BMW Financing",
 ]
+
+# Hashtags to look for in transaction notes (each one MUST be quoted)
+MONITORED_TAGS = [
+    "#check",
+    "#notyetpaid",
+]
 ```
+
+> **Note on `MONITORED_TAGS`:** each tag must be in quotes — an unquoted `#tag` is a Python
+> comment and is silently ignored. The leading `#` is optional (`"check"` works too).
+> Matching is case-insensitive and whole-tag, so `#check` does not match `#checking`.
+> Both `MONITORED_PAYEES` and `MONITORED_TAGS` are optional; omit either to skip that section.
 
 > **Note on `CERT`:** If your server is fronted by a reverse proxy with a valid certificate
 > (e.g. Caddy/LetsEncrypt), use `CERT = True`. Older versions of this project used
@@ -124,9 +140,10 @@ success), and pings your Healthchecks.io URL.
 ## Output Example
 
 ```
-🔍 Checking for payments between 2026-05-16 and 2026-06-13
-📅 Report run date: 2026-05-30
+🔍 Checking for payments between 2026-11-15 and 2026-12-13
+📅 Report run date: 2026-11-29
 
+🏷️  Checking 2 monitored tag(s)
 💳 Found 24 credit card accounts
 👤 Checking 2 monitored payee(s)
 
@@ -134,18 +151,10 @@ success), and pings your Healthchecks.io URL.
 PAYMENT REPORT
 ================================================================================
 
-💳 CREDIT CARD PAYMENTS
+🏷️  HASHTAGS FOUND
 --------------------------------------------------------------------------------
+  • #check | 2026-11-24 | $250.00 | 🏦Checking | #1234 #check deposit
 
-⚠️  MISSING PAYMENTS
-  • 💳 BofA Susan 1.5
-
-🔁 AUTOPAY — OUTSIDE WINDOW
-  • 💳 Chase Amazon
-
-✅ PAYMENTS FOUND
-  • 💳 Chase United | 2026-05-21 | $1,345.87 | PAYMENT TO CHASE CARD
-  • 💳 Discover Larry | 2026-06-12 | $248.62 (scheduled)
 
 👤 MONITORED PAYEE PAYMENTS
 --------------------------------------------------------------------------------
@@ -154,7 +163,21 @@ PAYMENT REPORT
   • BMW Financing
 
 ✅ PAYMENTS FOUND
-  • Target | 2026-05-24 | $152.31
+  • Target | 2026-11-24 | $152.31
+
+
+💳 CREDIT CARD PAYMENTS
+--------------------------------------------------------------------------------
+
+⚠️  MISSING PAYMENTS
+  • 💳 Store Card
+
+🔁 AUTOPAY — OUTSIDE WINDOW
+  • 💳 Rewards Card
+
+✅ PAYMENTS FOUND
+  • 💳 Travel Card | 2026-11-21 | $1,345.87 | PAYMENT TO CARD
+  • 💳 Cash Back Card | 2026-12-12 | $248.62 (scheduled)
 
 ================================================================================
 ```
@@ -162,14 +185,18 @@ PAYMENT REPORT
 ## How It Works
 
 1. Connects to your Actual Budget server using actualpy.
-2. **Credit cards:** finds all accounts whose name starts with `💳`. For each, it looks for
+2. **Hashtags:** for each configured tag, searches the transactions table (completed and
+   future-dated transactions, not schedules) for a non-deleted, non-zero transaction in the
+   window whose notes contain the tag. One match is shown per tag, with its account; if both
+   sides of a transfer carry the tag, the outgoing side is shown.
+3. **Credit cards:** finds all accounts whose name starts with `💳`. For each, it looks for
    a payment within ±2 weeks — first as a completed/future-dated transfer, then (if none) as
    a scheduled transaction in the Rules table. Accounts with a `None` or `0` balance are
    excluded from the missing list. Missing accounts tagged `#autopay` are reported in a
    separate "AUTOPAY — OUTSIDE WINDOW" section rather than with the other missing payments.
-3. **Monitored payees:** for each configured payee, looks for an outgoing payment within the
-   same window (completed or scheduled).
-4. Prints the report (credit card sections followed by the monitored payee section); the bash
+4. **Monitored payees:** for each configured payee, looks for an outgoing payment from any
+   account within the same window (completed or scheduled).
+5. Prints the report in this order: hashtags, monitored payees, credit cards. The bash
    wrapper optionally emails it and pings a healthcheck.
 
 ## Files
@@ -213,6 +240,8 @@ return 'Credit Card' in account.name   # match by name instead of the 💳 prefi
 - **Balance check:** accounts with `balance_current` of `None` (closed/inactive) or `0`
   (paid off) are excluded from the missing list.
 - **Autopay detection:** reads `account.notes` defensively and looks for the `#autopay` tag.
+- **Hashtag detection:** searches transaction `notes` with a case-insensitive, whole-tag
+  regular expression. Only the Transactions table is used; the Rules (schedules) table is not.
 
 ## Requirements
 
