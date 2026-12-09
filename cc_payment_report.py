@@ -66,6 +66,7 @@ class TagReport:
     has_payment: bool
     payment_info: Optional[PaymentInfo] = None
     account_name: Optional[str] = None  # account the tagged transaction is in
+    payee_name: Optional[str] = None    # payee of the tagged transaction (v4.1)
 
 
 def is_credit_card_account(account) -> bool:
@@ -415,7 +416,7 @@ def find_tagged_payment_in_range(
     start_date_int: int,
     end_date_int: int,
     account_lookup: Dict[str, str]
-) -> Optional[Tuple[PaymentInfo, str]]:
+) -> Optional[Tuple[PaymentInfo, str, Optional[str]]]:
     """
     NEW v4.0: Find a transaction (completed or future-dated) whose notes contain
     the tag, within the date range. Only the Transactions table is searched;
@@ -425,10 +426,11 @@ def find_tagged_payment_in_range(
     - If both sides of a transfer carry the tag, the outgoing (negative) side is
       preferred. Otherwise the most recent match is returned.
 
-    Returns (PaymentInfo, account_name) or None.
+    Returns (PaymentInfo, account_name, payee_name) or None.
+    For a transfer, payee_name is "Transfer: <other account>".
     """
     from sqlalchemy import and_
-    from actual.database import Transactions
+    from actual.database import Transactions, Payees
 
     transactions = session.query(Transactions).filter(
         and_(
@@ -453,7 +455,20 @@ def find_tagged_payment_in_range(
         notes=trans.notes,
         is_scheduled=False
     )
-    return info, account_lookup.get(trans.acct, "Unknown account")
+
+    # v4.1: look up the payee. Transfer payees have no normal name; they point
+    # at the other account via transfer_acct.
+    payee_name = None
+    if trans.payee_id:
+        payee = session.query(Payees).filter(Payees.id == trans.payee_id).first()
+        if payee:
+            if payee.transfer_acct:
+                other = account_lookup.get(payee.transfer_acct, "Unknown account")
+                payee_name = f"Transfer: {other}"
+            elif payee.name:
+                payee_name = payee.name
+
+    return info, account_lookup.get(trans.acct, "Unknown account"), payee_name
 
 
 def generate_report(
@@ -526,12 +541,13 @@ def generate_report(
                 )
                 
                 if match:
-                    info, account_name = match
+                    info, account_name, payee_name = match
                     tag_found.append(TagReport(
                         tag=tag,
                         has_payment=True,
                         payment_info=info,
-                        account_name=account_name
+                        account_name=account_name,
+                        payee_name=payee_name
                     ))
                 else:
                     tag_missing.append(TagReport(tag=tag, has_payment=False))
@@ -627,13 +643,22 @@ def generate_report(
         }
 
 
-def _format_found_line(label: str, info: PaymentInfo, account_name: Optional[str] = None) -> str:
-    """Format one 'found' line: label | date | $amount (scheduled) [| account] [| notes]"""
+def _format_found_line(
+    label: str,
+    info: PaymentInfo,
+    account_name: Optional[str] = None,
+    payee_name: Optional[str] = None
+) -> str:
+    """
+    Format one 'found' line:
+      label | date | $amount (scheduled) [| payee] [| account] [| notes]
+    """
     date_str = int_to_date(info.date).strftime('%Y-%m-%d')
     scheduled_marker = " (scheduled)" if info.is_scheduled else ""
+    payee_str = f" | {payee_name}" if payee_name else ""
     account_str = f" | {account_name}" if account_name else ""
     notes_str = f" | {info.notes}" if info.notes else ""
-    return f"  • {label} | {date_str} | ${info.amount:,.2f}{scheduled_marker}{account_str}{notes_str}"
+    return f"  • {label} | {date_str} | ${info.amount:,.2f}{scheduled_marker}{payee_str}{account_str}{notes_str}"
 
 
 def print_report(results: Dict[str, List]):
@@ -658,7 +683,9 @@ def print_report(results: Dict[str, List]):
         
         if tag_passed:
             for report in tag_passed:
-                print(_format_found_line(report.tag, report.payment_info, report.account_name))
+                print(_format_found_line(
+                    report.tag, report.payment_info, report.account_name, report.payee_name
+                ))
         else:
             print("  None in window")
         

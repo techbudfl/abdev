@@ -30,6 +30,7 @@ carrying hashtags you care about. Designed to run on a schedule and email the re
 
 See `CHANGELOG.md` for full details. Highlights:
 
+- **v4.1** — Hashtag report lines now include the payee.
 - **v4.0** — Hashtag report (`MONITORED_TAGS`); report order is now hashtags, payees, credit cards.
 - **v3.3** — Dedicated "AUTOPAY — OUTSIDE WINDOW" section for missing autopay accounts.
 - **v3.2** — Autopay account detection (`#autopay` tag in notes); `CERT` config fix.
@@ -153,7 +154,7 @@ PAYMENT REPORT
 
 🏷️  HASHTAGS FOUND
 --------------------------------------------------------------------------------
-  • #check | 2026-11-24 | $250.00 | 🏦Checking | #1234 #check deposit
+  • #check | 2026-11-24 | $250.00 | Party Venue | 🏦Checking | #1234 #check deposit
 
 
 👤 MONITORED PAYEE PAYMENTS
@@ -187,8 +188,9 @@ PAYMENT REPORT
 1. Connects to your Actual Budget server using actualpy.
 2. **Hashtags:** for each configured tag, searches the transactions table (completed and
    future-dated transactions, not schedules) for a non-deleted, non-zero transaction in the
-   window whose notes contain the tag. One match is shown per tag, with its account; if both
-   sides of a transfer carry the tag, the outgoing side is shown.
+   window whose notes contain the tag. One match is shown per tag, with its payee and account
+   (transfers show the payee as `Transfer: <other account>`); if both sides of a transfer
+   carry the tag, the outgoing side is shown.
 3. **Credit cards:** finds all accounts whose name starts with `💳`. For each, it looks for
    a payment within ±2 weeks — first as a completed/future-dated transfer, then (if none) as
    a scheduled transaction in the Rules table. Accounts with a `None` or `0` balance are

@@ -1,5 +1,21 @@
 # Changelog
 
+## [v4.1] - 2026-12-09
+
+### Changed
+- **Payee shown in the hashtag report** - Each HASHTAGS FOUND line now includes the
+  transaction's payee, between the amount and the account:
+  `#tag | date | $amount | payee | account | notes`.
+- `TagReport` - New `payee_name` field.
+- `find_tagged_payment_in_range()` - Now returns `(PaymentInfo, account_name, payee_name)`.
+- `_format_found_line()` - New optional `payee_name` parameter. Monitored payee and credit
+  card lines are unchanged.
+
+### Technical Details
+- For a transfer, the payee is shown as `Transfer: <other account>`, since Actual's transfer
+  payees point to the other account (`transfer_acct`) rather than carrying a normal name.
+- If a transaction has no payee, the payee field is omitted from the line.
+
 ## [v4.0] - 2026-11-29
 
 ### Added
